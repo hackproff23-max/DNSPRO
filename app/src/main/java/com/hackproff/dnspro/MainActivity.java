@@ -13,7 +13,7 @@ import android.widget.*;
 
 public class MainActivity extends Activity {
     static final int REQ = 1;
-    Button btn; TextView status;
+    Button btn, apps; TextView status;
     Handler h = new Handler();
     Runnable tick = new Runnable() { public void run() { refresh(); h.postDelayed(this, 1000); } };
 
@@ -35,8 +35,14 @@ public class MainActivity extends Activity {
         btn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             if (DnsVpnService.running) stop(); else start(); } });
         root.addView(btn, new LinearLayout.LayoutParams(dp(240), dp(60)));
+        apps = new Button(this); apps.setText("BLOQUEAR APPS (FIREWALL)"); apps.setTextColor(0xFFFFFFFF); apps.setTextSize(14);
+        GradientDrawable ga = new GradientDrawable(); ga.setCornerRadius(dp(30)); ga.setColor(0xFF2E4A75); apps.setBackground(ga);
+        apps.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            startActivity(new Intent(MainActivity.this, AppsActivity.class)); } });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(240), dp(50)); lp.topMargin = dp(14);
+        root.addView(apps, lp);
         TextView info = new TextView(this);
-        info.setText("Bloqueio de anúncios e rastreadores via AdGuard DNS.\nInicia sozinho com o celular.");
+        info.setText("Bloqueio de anúncios e rastreadores via AdGuard DNS + firewall por app.\nInicia sozinho com o celular.");
         info.setTextColor(0xFF8FA6C8); info.setGravity(Gravity.CENTER); info.setPadding(0, dp(28), 0, 0);
         root.addView(info);
         setContentView(root);
@@ -68,7 +74,8 @@ public class MainActivity extends Activity {
 
     void refresh() {
         boolean on = DnsVpnService.running;
-        status.setText(on ? "● PROTEGIDO" : "○ DESATIVADO");
+        boolean fw = on && DnsVpnService.firewallMode;
+        status.setText(!on ? "○ DESATIVADO" : fw ? "● FIREWALL ATIVO (" + Blocklist.get(this).size() + " apps)" : "● PROTEGIDO (AdGuard DNS)");
         status.setTextColor(on ? 0xFF3DDC84 : 0xFFFF6B6B);
         btn.setText(on ? "DESATIVAR" : "ATIVAR");
         GradientDrawable g = new GradientDrawable(); g.setCornerRadius(dp(30));

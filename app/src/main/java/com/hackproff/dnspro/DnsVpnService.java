@@ -3,21 +3,30 @@ package com.hackproff.dnspro;
 import android.app.*;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import java.io.*;
 import java.net.*;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** VPN local de DNS: cache + consulta paralela ao AdGuard DNS + auto-recuperação. */
+/**
+ * VPN local com dois modos:
+ *  - DNS (padrão): cache + consulta paralela ao AdGuard DNS + auto-recuperação, para todas as apps.
+ *  - Firewall: só as apps marcadas entram no túnel e os pacotes nunca são reenviados => sem internet.
+ */
 public class DnsVpnService extends VpnService {
     public static final String ACTION_STOP = "com.hackproff.dnspro.STOP";
     public static final String ACTION_WATCHDOG = "com.hackproff.dnspro.WATCHDOG";
+    public static final String ACTION_RELOAD = "com.hackproff.dnspro.RELOAD";
     public static volatile boolean running = false;
+    public static volatile boolean firewallMode = false;
     static final String FAKE_DNS = "10.111.222.1";
     static final String[] UPSTREAM = {"94.140.14.14", "94.140.15.15"}; // AdGuard DNS
 
@@ -33,7 +42,8 @@ public class DnsVpnService extends VpnService {
         if (i != null && ACTION_STOP.equals(i.getAction())) { stopVpn(); stopSelf(); return START_NOT_STICKY; }
         startFg();
         scheduleWatchdog();
-        if (!running) startVpn();
+        if (i != null && ACTION_RELOAD.equals(i.getAction())) { stopTunnel(); startVpn(); }
+        else if (!running) startVpn();
         return START_STICKY;
     }
 
@@ -53,20 +63,36 @@ public class DnsVpnService extends VpnService {
             nm.createNotificationChannel(new NotificationChannel("dnspro", "DNSPRO", NotificationManager.IMPORTANCE_MIN));
             b = new Notification.Builder(this, "dnspro");
         } else { b = new Notification.Builder(this); b.setPriority(Notification.PRIORITY_MIN); }
-        b.setContentTitle("DNSPRO ativo").setContentText("Bloqueio de anúncios AdGuard DNS")
+        boolean fw = Blocklist.firewall(this);
+        b.setContentTitle(fw ? "DNSPRO firewall ativo" : "DNSPRO ativo")
+         .setContentText(fw ? "Apps selecionadas sem internet" : "Bloqueio de anúncios AdGuard DNS")
          .setSmallIcon(android.R.drawable.ic_lock_lock)
          .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), 0));
         startForeground(1, b.build());
     }
 
     private synchronized void startVpn() {
+        // Só apps ainda instaladas; se ficasse a lista vazia, o Android meteria TODAS as apps no túnel.
+        List<String> pk = new ArrayList<String>();
+        for (String s : Blocklist.get(this)) {
+            try { getPackageManager().getApplicationInfo(s, 0); pk.add(s); } catch (PackageManager.NameNotFoundException e) { }
+        }
+        boolean fw = Blocklist.firewall(this) && !pk.isEmpty();
         try {
-            tun = new Builder().setSession("DNSPRO").addAddress("10.111.222.2", 32)
-                    .addDnsServer(FAKE_DNS).addRoute(FAKE_DNS, 32).setMtu(1500).establish();
+            Builder b = new Builder().setSession(fw ? "DNSPRO Firewall" : "DNSPRO").addAddress("10.111.222.2", 32).setMtu(1500);
+            if (fw) {
+                b.addAddress("fd00:111:222::2", 128).addRoute("0.0.0.0", 0).addRoute("::", 0);
+                for (String s : pk) { try { b.addAllowedApplication(s); } catch (Exception e) { } }
+            } else {
+                b.addDnsServer(FAKE_DNS).addRoute(FAKE_DNS, 32);
+            }
+            tun = b.establish();
         } catch (Exception e) { tun = null; }
         if (tun == null) { running = false; return; } // o watchdog tenta de novo
         running = true;
+        firewallMode = fw;
         fails.set(0);
+        if (fw) return; // modo firewall: ninguém lê o túnel, os pacotes morrem aqui
         pool = Executors.newFixedThreadPool(8);
         final ParcelFileDescriptor fd = tun;
         loop = new Thread(new Runnable() { public void run() { runLoop(fd); } });
@@ -79,6 +105,7 @@ public class DnsVpnService extends VpnService {
         tun = null;
         if (pool != null) pool.shutdownNow();
         if (loop != null) loop.interrupt();
+        pool = null; loop = null;
     }
 
     /** DNS parou de responder: derruba e recria o túnel sozinho. */
